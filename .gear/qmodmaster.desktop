@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=QModMaster
+GenericName=Modbus master
+GenericName[ru]=Мастер Modbus
+Comment=Modbus RTU and TCP master with bus monitor
+Comment[ru]=Опрос устройств Modbus RTU и TCP, монитор шины
+Exec=qModMaster
+Icon=qmodmaster
+Terminal=false
+Categories=Development;Electronics;Qt;
+Keywords=modbus;rs485;rtu;tcp;plc;

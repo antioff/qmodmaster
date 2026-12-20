@@ -1,0 +1,26 @@
+diff --git a/src/main.cpp b/src/main.cpp
+index 74ccfa9..1caa61b 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -40,7 +40,11 @@ int main(int argc, char *argv[])
+     //init the logging mechanism
+     QsLogging::Logger& logger = QsLogging::Logger::instance();
+     logger.setLoggingLevel(QsLogging::OffLevel); // start with no logging
+-    const QString sLogPath(QDir(app.applicationDirPath()).filePath("QModMaster.log"));
++    // AltLinux: the program directory (/usr/bin) is read-only, keep the log
++    // and the settings in ~/.config/qModMaster instead
++    const QString sCfgDir(QDir::homePath() + "/.config/qModMaster");
++    QDir().mkpath(sCfgDir);
++    const QString sLogPath(QDir(sCfgDir).filePath("QModMaster.log"));
+     QsLogging::DestinationPtr fileDestination(QsLogging::DestinationFactory::MakeFileDestination(sLogPath,true,65535,7));
+     QsLogging::DestinationPtr debugDestination(QsLogging::DestinationFactory::MakeDebugOutputDestination());
+     logger.addDestination(debugDestination);
+@@ -49,7 +53,7 @@ int main(int argc, char *argv[])
+     //Modbus Adapter
+     ModbusAdapter modbus_adapt(NULL);
+     //Program settings
+-    ModbusCommSettings settings("qModMaster.ini");
++    ModbusCommSettings settings(QDir(sCfgDir).filePath("qModMaster.ini"));
+ 
+     //show main window
+     mainWin = new MainWindow(NULL, &modbus_adapt, &settings);

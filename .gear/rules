@@ -1,0 +1,8 @@
+# Правила gear для qmodmaster (AltLinux): дерево upstream
+# (github.com/elbarbas/QModMaster) по тегу v<версия>-beta упаковывается
+# в qmodmaster-<версия>.tar; наши файлы из .gear/ (патч, ярлык) копируются
+# как есть.
+spec: .gear/qmodmaster.spec
+tar: v@version@-beta:. name=@name@-@version@
+copy: .gear/*.patch
+copy: .gear/qmodmaster.desktop

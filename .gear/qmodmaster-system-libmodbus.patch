@@ -1,0 +1,279 @@
+--- a/qModMaster.pro	2026-12-22 16:55:18.000000000 +0300
++++ b/qModMaster.pro	2026-12-25 08:20:27.554441107 +0300
+@@ -13,7 +13,6 @@
+ 
+ SOURCES += src/main.cpp \
+     src/mainwindow.cpp \
+-    3rdparty/libmodbus/modbus.c \
+     forms/about.cpp \
+     forms/settingsmodbusrtu.cpp \
+     forms/settingsmodbustcp.cpp \
+@@ -23,9 +22,7 @@
+     src/rawdatamodel.cpp \
+     forms/settings.cpp \
+     forms/busmonitor.cpp \
+-    3rdparty/libmodbus/modbus-data.c \
+-    3rdparty/libmodbus/modbus-tcp.c \
+-    3rdparty/libmodbus/modbus-rtu.c \
++    src/busmonitortap.c \
+     src/rawdatadelegate.cpp \
+     src/registersdatadelegate.cpp \
+     src/modbuscommsettings.cpp \
+@@ -37,7 +34,6 @@
+     forms/tools.cpp
+ 
+ HEADERS  += src/mainwindow.h \
+-    3rdparty/libmodbus/modbus.h \
+     forms/about.h \
+     forms/settingsmodbusrtu.h \
+     forms/settingsmodbustcp.h \
+@@ -59,8 +55,7 @@
+     src/infobar.h \
+     forms/tools.h
+ 
+-INCLUDEPATH += 3rdparty/libmodbus \
+-    3rdparty/QsLog
++INCLUDEPATH += 3rdparty/QsLog
+ 
+ TRANSLATIONS += translations/$$TARGET"_zh_CN.ts"
+ TRANSLATIONS += translations/$$TARGET"_zh_TW.ts"
+@@ -92,22 +87,9 @@
+ 
+ RESOURCES += \
+     icons/icons.qrc \
+-    translations/translations.qrc
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
+-
++    translations/translations.qrc
++
++# system libmodbus
++CONFIG += link_pkgconfig
++PKGCONFIG += libmodbus
++LIBS += -ldl
+--- a/src/busmonitortap.c	1970-01-01 03:00:00.000000000 +0300
++++ b/src/busmonitortap.c	2026-12-25 08:20:27.532424996 +0300
+@@ -0,0 +1,99 @@
++/* Bus monitor for the system libmodbus, see busmonitortap.h */
++#undef _FORTIFY_SOURCE   /* read() and recv() are defined here */
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
++#include <dlfcn.h>
++#include <errno.h>
++#include <stdint.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#include <modbus.h>
++#include "busmonitortap.h"
++
++#define EXPORT __attribute__((visibility("default"), used))
++#define REAL(ret, name, args) \
++    static ret (*real) args; \
++    if (!real) real = (ret (*) args) dlsym(RTLD_NEXT, #name)
++
++/* the tap works only in the thread and for the descriptor it is started for */
++static __thread int tapFd = -1;
++static __thread int rxLen;
++static __thread uint8_t rx[1024];
++
++static void flushRx(void)
++{
++    if (rxLen > 0) {
++        int n = rxLen;
++        rxLen = 0;
++        busMonitorRawResponseData(rx, n);
++    }
++}
++
++void busMonitorTapStart(int fd) { rxLen = 0; tapFd = fd; }
++
++void busMonitorTapStop(void)
++{
++    int err = errno;   /* the caller reports errno of libmodbus */
++    tapFd = -1;
++    flushRx();
++    errno = err;
++}
++
++static void sent(int fd, const void *buf, ssize_t n)
++{
++    if (fd == tapFd && fd >= 0 && n > 0) {
++        int err = errno;
++        int keep = tapFd;
++        tapFd = -1;    /* the monitor itself may write to files */
++        flushRx();
++        busMonitorRawRequestData((uint8_t *) buf, (int) n);
++        tapFd = keep;
++        errno = err;
++    }
++}
++
++static void received(int fd, const void *buf, ssize_t n)
++{
++    if (fd == tapFd && fd >= 0 && n > 0) {
++        if (n > (ssize_t) sizeof(rx) - rxLen)
++            n = (ssize_t) sizeof(rx) - rxLen;
++        memcpy(rx + rxLen, buf, n);
++        rxLen += (int) n;
++    }
++}
++
++EXPORT ssize_t write(int fd, const void *buf, size_t len)
++{
++    REAL(ssize_t, write, (int, const void *, size_t));
++    ssize_t n = real(fd, buf, len);
++    sent(fd, buf, n);
++    return n;
++}
++
++EXPORT ssize_t read(int fd, void *buf, size_t len)
++{
++    REAL(ssize_t, read, (int, void *, size_t));
++    ssize_t n = real(fd, buf, len);
++    received(fd, buf, n);
++    return n;
++}
++
++EXPORT ssize_t send(int fd, const void *buf, size_t len, int flags)
++{
++    REAL(ssize_t, send, (int, const void *, size_t, int));
++    ssize_t n = real(fd, buf, len, flags);
++    sent(fd, buf, n);
++    return n;
++}
++
++EXPORT ssize_t recv(int fd, void *buf, size_t len, int flags)
++{
++    REAL(ssize_t, recv, (int, void *, size_t, int));
++    ssize_t n = real(fd, buf, len, flags);
++    /* MSG_DONTWAIT: modbus_flush() drops old bytes, not a response */
++    if (!(flags & MSG_DONTWAIT))
++        received(fd, buf, n);
++    return n;
++}
+--- a/src/busmonitortap.h	1970-01-01 03:00:00.000000000 +0300
++++ b/src/busmonitortap.h	2026-12-25 08:20:27.531424999 +0300
+@@ -0,0 +1,35 @@
++#ifndef BUSMONITORTAP_H
++#define BUSMONITORTAP_H
++
++/*
++ * Bus monitor for an unmodified system libmodbus (AltLinux).
++ *
++ * libmodbus has no API to see raw frames, so this file defines write(),
++ * read(), send() and recv() in the program itself. The dynamic linker
++ * resolves the calls made inside libmodbus.so to them; they call the libc
++ * functions and, while a BusMonitorTap object exists, copy the bytes that
++ * pass through the descriptor of this modbus connection.
++ */
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++void busMonitorTapStart(int fd);
++void busMonitorTapStop(void);
++
++/* implemented in modbusadapter.cpp */
++void busMonitorRawResponseData(uint8_t *data, int dataLen);
++void busMonitorRawRequestData(uint8_t *data, int dataLen);
++#ifdef __cplusplus
++}
++
++/* create it around modbus_read_xxx() and modbus_write_xxx() */
++class BusMonitorTap
++{
++public:
++    explicit BusMonitorTap(modbus_t *ctx) { busMonitorTapStart(modbus_get_socket(ctx)); }
++    ~BusMonitorTap() { busMonitorTapStop(); }
++};
++#endif
++
++#endif // BUSMONITORTAP_H
+--- a/src/modbusadapter.cpp	2026-12-22 16:55:18.000000000 +0300
++++ b/src/modbusadapter.cpp	2026-12-25 08:20:27.554003516 +0300
+@@ -4,6 +4,7 @@
+ #include "mainwindow.h"
+ 
+ #include "QsLog.h"
++#include "busmonitortap.h"
+ #include <errno.h>
+ 
+ ModbusAdapter *m_instance;
+@@ -47,7 +48,8 @@
+ 
+     QLOG_INFO()<<  "Modbus Connect RTU";
+ 
+-    m_modbus = modbus_new_rtu(port.toLatin1().constData(),baud,parity.toLatin1(),dataBits,stopBits,RTS);
++    m_modbus = modbus_new_rtu(port.toLatin1().constData(),baud,parity.toLatin1(),dataBits,stopBits);
++    Q_UNUSED(RTS); // was used by the Windows build only
+     line = "Connecting to Serial Port [" + port + "]...";
+     QLOG_TRACE() <<  line;
+ 
+@@ -56,6 +58,9 @@
+         modbus_set_debug(m_modbus, 1);
+     #endif
+ 
++    //addresses 248..255, as in the former bundled libmodbus
++    if(m_modbus) modbus_enable_quirks(m_modbus, MODBUS_QUIRK_MAX_SLAVE);
++
+     m_timeOut = timeOut;
+ 
+     if(m_modbus == NULL){
+@@ -123,6 +128,8 @@
+         modbus_set_debug(m_modbus, 1);
+     #endif
+ 
++    if(m_modbus) modbus_enable_quirks(m_modbus, MODBUS_QUIRK_MAX_SLAVE);
++
+     m_timeOut = timeOut;
+ 
+     if(m_modbus == NULL){
+@@ -230,6 +237,7 @@
+ 
+     modbus_set_slave(m_modbus, slave);
+     //request data from modbus
++    { BusMonitorTap tap(m_modbus);
+     switch(functionCode)
+     {
+             case MODBUS_FC_READ_COILS:
+@@ -253,6 +261,7 @@
+             default:
+                     break;
+     }
++    } // BusMonitorTap
+ 
+     QLOG_TRACE() <<  "Modbus Read Data return value = " << ret << ", errno = " << errno;
+ 
+@@ -321,6 +330,7 @@
+ 
+     modbus_set_slave(m_modbus, slave);
+     //request data from modbus
++    { BusMonitorTap tap(m_modbus);
+     switch(functionCode)
+     {
+             case MODBUS_FC_WRITE_SINGLE_COIL:
+@@ -379,6 +389,7 @@
+             default:
+                     break;
+     }
++    } // BusMonitorTap
+ 
+     QLOG_TRACE() <<  "Modbus Write Data return value = " << ret << ", errno = " << errno;;
+ 

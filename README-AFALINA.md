@@ -83,8 +83,17 @@ rm ~/.config/qModMaster/qModMaster.ini       # вернуть настройки
 
 ### Что проверено
 
-Пути, команда и параметр журнала взяты из пакета и исходника. Обмен с настоящими
-приборами не проверялся.
+25.12.2026, с системной libmodbus 3.1.10:
+
+- в чистой p11 программа по TCP прочитала регистры с локального сервера Modbus,
+  в View → Bus Monitor видны строки Tx и Rx с правильными байтами;
+- тест `.gear/busmonitortap-test.c` (идёт в `%check`): чтение, 125 регистров,
+  ответ с ошибкой, запись по TCP. RTU через псевдотерминал, ответ по частям и
+  таймаут проверены этим же тестом на рабочей системе, в hasher псевдотерминалов нет.
+
+Обмен с настоящим прибором по RS-485 не проверялся. Проверить на приборе: в Bus
+Monitor видны Tx и Rx при чтении и записи; при неверном адресе виден Tx и таймаут
+без Rx; ответ на 100 и более регистров показан целиком; Scan идёт без ошибок.
 
 ## Как устроен репозиторий
 
@@ -95,6 +104,8 @@ rm ~/.config/qModMaster/qModMaster.ini       # вернуть настройки
 |---|---|
 | `.gear/rules` | правило `tar: v@version@:.`: архив дерева upstream по тегу |
 | `.gear/qmodmaster.spec` | spec, подробности в комментариях |
+| `.gear/qmodmaster-system-libmodbus.patch` | работа с системной libmodbus |
+| `.gear/busmonitortap-test.c` | тест монитора шины для `%check` |
 | `.gear/tags/` | список тегов upstream для gear (`gear-store-tags -a`) |
 | `update-sources.sh` | обновление до нового тега upstream |
 | `README-AFALINA.md` | этот файл |
@@ -142,7 +153,7 @@ git add -A && gear-commit --no-edit && gear-create-tag
 
 ## Что встроено и почему
 
-- **libmodbus 3.1.4** (`3rdparty/libmodbus`): оставлена встроенная. В ней правки upstream для монитора шины (вызовы `busMonitorRawRequestData` и `busMonitorRawResponseData` в `modbus.c`); с системной libmodbus 3.1.10 монитор шины работать не будет. При обновлении проверить, не перешёл ли upstream на штатные хуки libmodbus.
+- **libmodbus**: системная 3.1.10 из p11 (та же, что у `mbpoll`), встроенная 3.1.4 удаляется в `%prep`. Авторы qModMaster вписали в свою копию вызовы монитора шины. В системной их нет, поэтому монитор сделан в самой программе, патч `.gear/qmodmaster-system-libmodbus.patch`, файлы `src/busmonitortap.{c,h}`: программа объявляет свои `read`, `write`, `send`, `recv`, вызывает через них функции libc и на время запроса Modbus копирует байты его порта или сокета в окно монитора. Сама библиотека не меняется. Адреса 248-255 разрешены штатным `MODBUS_QUIRK_MAX_SLAVE`.
 - **QsLog** (`3rdparty/QsLog`): маленькая библиотека журнала, в p11 её нет.
 - Qt 6 (base, 5compat) системные.
 

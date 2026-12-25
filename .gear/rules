@@ -6,3 +6,4 @@ spec: .gear/qmodmaster.spec
 tar: v@version@-beta:. name=@name@-@version@
 copy: .gear/*.patch
 copy: .gear/qmodmaster.desktop
+copy: .gear/busmonitortap-test.c

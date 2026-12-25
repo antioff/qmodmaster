@@ -29,17 +29,17 @@
 # шлюзы Hi-Flying. Сборка Qt 6 (qmake6), в upstream есть только проект
 # qmake, правил установки нет: программа, значок и ярлык ставятся руками.
 #
-# Встроенная копия libmodbus 3.1.4 (3rdparty/libmodbus) оставлена: в ней
-# правки upstream для монитора шины (вызовы busMonitorRawRequestData и
-# busMonitorRawResponseData в modbus.c), с системной libmodbus монитор
-# не работает. QsLog (журнал) в p11 отдельным пакетом нет.
+# libmodbus системная (p11 3.1.10). Правки upstream в самой библиотеке для
+# монитора шины заменены: программа сама определяет read/write/send/recv и
+# видит обмен libmodbus с портом (src/busmonitortap.c, Patch1); %%check
+# проверяет, что кадры TCP и RTU видны. QsLog (журнал) в p11 отдельным пакетом нет.
 #
 # Версия: последний тег upstream v0.5.3-beta, поэтому Release alt0.N
 # (beta ниже будущего 0.5.3-alt1).
 
 Name: qmodmaster
 Version: 0.5.3
-Release: alt0.1.beta
+Release: alt0.2.beta
 Summary: Qt GUI Modbus master (RTU and TCP) with bus monitor
 License: GPL-3.0-or-later
 Group: Communications
@@ -52,9 +52,13 @@ Source1: qmodmaster.desktop
 # и настройки qModMaster.ini (upstream пишет их рядом с программой и в
 # текущий каталог) перенесены в ~/.config/qModMaster.
 Patch0: qmodmaster-config-dir.patch
+# system libmodbus, bus monitor without changes in the library
+Patch1: qmodmaster-system-libmodbus.patch
+Source2: busmonitortap-test.c
 
 BuildRequires(pre): rpm-macros-qt6
 BuildRequires: gcc-c++ qt6-base-devel qt6-5compat-devel qt6-tools
+BuildRequires: pkg-config libmodbus-devel
 
 %description
 QModMaster is a free Qt-based implementation of a Modbus master
@@ -65,6 +69,8 @@ examining all traffic on the bus.
 %prep
 %setup
 %patch0 -p1
+%patch1 -p1
+rm -rf 3rdparty/libmodbus
 # Qt 6 требует C++17, а в qModMaster.pro зашит -std=gnu++11
 sed -i 's/-std=gnu++11/-std=gnu++17/' qModMaster.pro
 
@@ -77,6 +83,12 @@ install -pDm755 qModMaster %buildroot%_bindir/qModMaster
 install -pDm644 %SOURCE1 %buildroot%_desktopdir/qmodmaster.desktop
 install -pDm644 icons/connect-24.png %buildroot%_iconsdir/hicolor/32x32/apps/qmodmaster.png
 
+%check
+gcc %optflags -Isrc $(pkg-config --cflags libmodbus) %SOURCE2 src/busmonitortap.c \
+	-o tap-test $(pkg-config --libs libmodbus) -ldl -lutil
+./tap-test
+nm -D qModMaster | grep -E ' T (read|recv|send|write)$' | wc -l | grep -qx 4
+
 %files
 %doc LICENSE README.txt ManModbus
 %_bindir/qModMaster
@@ -84,6 +96,10 @@ install -pDm644 icons/connect-24.png %buildroot%_iconsdir/hicolor/32x32/apps/qmo
 %_iconsdir/hicolor/32x32/apps/qmodmaster.png
 
 %changelog
+* Fri Dec 25 2026 antioff <nobody@altlinux.org> 0.5.3-alt0.2.beta
+- Use system libmodbus instead of the bundled modified 3.1.4; the bus monitor
+  takes the frames from read/write/send/recv calls of the library.
+
 * Sun Dec 20 2026 antioff <nobody@altlinux.org> 0.5.3-alt0.1.beta
 - Initial build for p11 (AltLinux) from upstream tag v0.5.3-beta (Qt 6).
 - Log and settings moved to ~/.config/qModMaster.
